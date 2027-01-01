@@ -1,0 +1,36 @@
+# Una sola vez: recorta el modelo de profundidades del ICGC (CC BY 4.0) y guarda el recorte en la rama relieve-hd-salida
+name: relieve-hd
+on:
+  push:
+    branches: [relieve-hd]
+permissions:
+  contents: write
+jobs:
+  recorte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Descargar y recortar
+        run: |
+          set -euxo pipefail
+          df -h . | tail -1
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdal-bin python3-gdal && gdal_calc.py --help >/dev/null
+          curl -fsSL --retry 3 -C - -o /tmp/b.zip https://datacloud.icgc.cat/datacloud/batimetria/tif/batimetria-v2r1-elevacions-2021-2025.zip
+          unzip -l /tmp/b.zip
+          mkdir /tmp/b && unzip -q /tmp/b.zip -d /tmp/b && rm /tmp/b.zip
+          T=$(find /tmp/b -iname '*.tif' | head -1); mkdir -p sal
+          gdalinfo "$T" | tee sal/info.txt
+          ext() { gdaltransform -s_srs EPSG:4326 -t_srs EPSG:25831 -output_xy <<< "$1 $2"; }
+          read X0 Y1 <<< "$(ext 0.68 40.925)"; read X1 Y0 <<< "$(ext 0.99 40.765)"
+          cut_() { gdalwarp -q -overwrite -te $1 $2 $3 $4 -tr $5 $5 -tap -r $6 -dstnodata -9999 -ot Float32 -co TILED=YES -co BIGTIFF=YES -multi -wo NUM_THREADS=ALL_CPUS "$T" /tmp/c.tif; }
+          cut_ $X0 $Y0 $X1 $Y1 1 near
+          gdal_calc.py --quiet -A /tmp/c.tif --calc="where((A<-300)|(A>300),-32768,rint(A*100))" --type=Int16 --NoDataValue=-32768 --outfile=sal/zona_1m.tif --co COMPRESS=DEFLATE --co PREDICTOR=2 --co ZLEVEL=9 --co TILED=YES
+          read X0 Y1 <<< "$(ext 0.38 41.16)"; read X1 Y0 <<< "$(ext 1.31 40.50)"
+          cut_ $X0 $Y0 $X1 $Y1 5 average
+          gdal_calc.py --quiet -A /tmp/c.tif --calc="where((A<-300)|(A>300),-32768,rint(A*100))" --type=Int16 --NoDataValue=-32768 --outfile=sal/costa_5m.tif --co COMPRESS=DEFLATE --co PREDICTOR=2 --co ZLEVEL=9 --co TILED=YES
+          ls -la sal; cd sal; sha256sum *.tif > sumas.txt
+          for f in *.tif; do split -b 90M -d "$f" "$f.p"; rm "$f"; done
+          git init -q . && git checkout -q -b relieve-hd-salida
+          git -c user.name=relieve -c user.email=relieve@users.noreply.github.com add -A
+          git -c user.name=relieve -c user.email=relieve@users.noreply.github.com commit -qm "Recorte del modelo topobatimétrico del ICGC (CC BY 4.0)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" relieve-hd-salida
